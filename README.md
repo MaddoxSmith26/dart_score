@@ -21,7 +21,7 @@ To host it with GitHub Pages: Settings, Pages, deploy from the `main` branch, ro
 
 1. Put the phone on a stand where it sees the whole board. It must not move during the game.
 2. Start a game, turn on the camera and tap "Set up auto scoring".
-3. Drag the four dots to the outside edge of the double ring at 20, 6, 3 and 11, until the yellow lines sit on the board's wires.
+3. The app looks for the board by its red and green rings and places four dots on it. Check that the yellow lines sit on the wires and the yellow numbers match the numbers on the board. Use the Numbers arrows if they are turned, or drag a dot to fine tune. If the board is not found, drag the dots to the outside edge of the double ring at 20, 6, 3 and 11.
 4. With no darts in the board, tap "Board is empty, start".
 
 The app compares each still picture of the board with the one before it, finds the new dart, and works out where its tip is. Pull the darts after each turn. A dart that misses the board is not seen, so tap Miss for it. If a dart is read wrong, tap Undo and enter it by hand.

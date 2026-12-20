@@ -428,6 +428,81 @@ function scoreAt(bx,by){
   return{num,m:r>=162?2:r>=99&&r<107?3:1};
 }
 
+/* ---------- find the board on its own ---------- */
+const TPL=[];
+for(let k=0;k<20;k++)for(const o of[-6,-3,0,3,6]){
+  const a=(k*18+o)*Math.PI/180,sx=Math.sin(a),sy=-Math.cos(a),ev=k%2===0;
+  for(const r of[164,166,168,101,103,105])TPL.push([r*sx,r*sy,ev?1:2]);
+  for(const r of[40,70,125,145])TPL.push([r*sx,r*sy,ev?3:4]);
+  TPL.push([177*sx,177*sy,3]);
+}
+for(let k=0;k<8;k++){const a=k*Math.PI/4;TPL.push([11*Math.sin(a),-11*Math.cos(a),2]);TPL.push([3*Math.sin(a),-3*Math.cos(a),1])}
+function findBoard(){
+  const vw=vid.videoWidth,vh=vid.videoHeight;if(!vw)return null;
+  const sc=Math.min(1,640/Math.max(vw,vh)),W=Math.round(vw*sc),Hh=Math.round(vh*sc),N=W*Hh;
+  const cv=document.createElement('canvas');cv.width=W;cv.height=Hh;
+  const cx=cv.getContext('2d',{willReadFrequently:true});cx.drawImage(vid,0,0,W,Hh);
+  const d=cx.getImageData(0,0,W,Hh).data,cls=new Uint8Array(N),lum=new Uint8Array(N),xs=[],ys=[];
+  for(let i=0;i<N;i++){
+    const r=d[i*4],g=d[i*4+1],b=d[i*4+2];lum[i]=(r*3+g*6+b)/10;
+    if(r>70&&r>1.5*g&&r>1.4*b)cls[i]=1;else if(g>50&&g>1.2*r&&g>1.05*b)cls[i]=2;
+    if(cls[i]){xs.push(i%W);ys.push((i/W)|0)}
+  }
+  const n=xs.length;if(n<150)return null;
+  const keep=new Uint8Array(n).fill(1),un=new Float32Array(n);
+  let mx=0,my=0,M=null,A0=null;
+  const pct=(q,all)=>{const v=[];for(let i=0;i<n;i++)if(all||keep[i])v.push(un[i]);v.sort((a,b)=>a-b);return v[Math.min(v.length-1,Math.floor(v.length*q))]||0};
+  for(let it=0;it<5;it++){
+    let c=0,sx=0,sy=0;for(let i=0;i<n;i++)if(keep[i]){c++;sx+=xs[i];sy+=ys[i]}
+    if(c<100)return null;mx=sx/c;my=sy/c;
+    let a=0,b=0,e=0;for(let i=0;i<n;i++)if(keep[i]){const dx=xs[i]-mx,dy=ys[i]-my;a+=dx*dx;b+=dx*dy;e+=dy*dy}
+    a/=c;b/=c;e/=c;
+    const tr=(a+e)/2,ds=Math.sqrt(Math.max(0,tr*tr-(a*e-b*b))),l1=tr+ds,l2=Math.max(1e-6,tr-ds);
+    let vx=l1-e,vy=b;if(Math.abs(vx)+Math.abs(vy)<1e-9){vx=1;vy=0}const vl=Math.hypot(vx,vy);vx/=vl;vy/=vl;
+    const mk=(p,q)=>[[p*vx*vx+q*vy*vy,(p-q)*vx*vy],[(p-q)*vx*vy,p*vy*vy+q*vx*vx]];
+    M=mk(1/Math.sqrt(l1),1/Math.sqrt(l2));A0=mk(Math.sqrt(l1),Math.sqrt(l2));
+    for(let i=0;i<n;i++){const dx=xs[i]-mx,dy=ys[i]-my;un[i]=Math.hypot(M[0][0]*dx+M[0][1]*dy,M[1][0]*dx+M[1][1]*dy)}
+    const lim=1.25*pct(0.9,false);for(let i=0;i<n;i++)keep[i]=un[i]<=lim?1:0;
+  }
+  const kout=pct(0.97,false);if(!(kout>0))return null;
+  const g=169/kout,A=[[A0[0][0]/g,A0[0][1]/g],[A0[1][0]/g,A0[1][1]/g]];
+  let zr=0,zi=0,nr=0,ng=0;
+  for(let i=0;i<n;i++){
+    if(!keep[i])continue;const dx=xs[i]-mx,dy=ys[i]-my,bx=g*(M[0][0]*dx+M[0][1]*dy),by=g*(M[1][0]*dx+M[1][1]*dy),rho=Math.hypot(bx,by);
+    if(rho<157||rho>174)continue;const th=Math.atan2(bx,-by),s=cls[ys[i]*W+xs[i]]===1?1:-1;s>0?nr++:ng++;
+    zr+=s*Math.cos(10*th);zi+=s*Math.sin(10*th);
+  }
+  if(nr<40||ng<40)return null;
+  const th0=Math.atan2(zi,zr)/10;let bt=th0,bestY=1e9;
+  for(let k=0;k<10;k++){const t=th0+k*Math.PI/5,py=my+A[1][0]*170*Math.sin(t)-A[1][1]*170*Math.cos(t);if(py<bestY){bestY=py;bt=t}}
+  let pts=[0,1,2,3].map(q=>{const t=bt+q*Math.PI/2,bx=170*Math.sin(t),by=-170*Math.cos(t);return[mx+A[0][0]*bx+A[0][1]*by,my+A[1][0]*bx+A[1][1]*by]});
+  /* dark / light split inside the board */
+  const hist=new Uint32Array(256);let hc=0;
+  for(let y=0;y<Hh;y+=2)for(let x=0;x<W;x+=2){const i=y*W+x;if(cls[i])continue;const dx=x-mx,dy=y-my;if(Math.hypot(M[0][0]*dx+M[0][1]*dy,M[1][0]*dx+M[1][1]*dy)<kout){hist[lum[i]]++;hc++}}
+  const hq=q=>{let s=0;for(let v=0;v<256;v++){s+=hist[v];if(s>=hc*q)return v}return 255},T=(hq(0.25)+hq(0.75))/2;
+  const score=p=>{
+    const H=homog(BP,p);if(!H)return 0;let ok=0;
+    for(const t of TPL){const w=H[6]*t[0]+H[7]*t[1]+1;if(w<=1e-9)continue;
+      const x=Math.round((H[0]*t[0]+H[1]*t[1]+H[2])/w),y=Math.round((H[3]*t[0]+H[4]*t[1]+H[5])/w);
+      if(x<0||y<0||x>=W||y>=Hh)continue;const i=y*W+x,c=cls[i]||(lum[i]<T?3:4);if(c===t[2])ok++}
+    return ok/TPL.length;
+  };
+  let best=score(pts);
+  for(const step of[12,6,3,1.5,0.75,0.4])for(let sweep=0;sweep<8;sweep++){
+    let moved=false;
+    for(let i=0;i<4;i++)for(let j=0;j<2;j++)for(const sg of[1,-1]){
+      const q=pts.map(p=>[...p]);q[i][j]+=sg*step;const s=score(q);if(s>best+1e-9){best=s;pts=q;moved=true}}
+    if(!moved)break;
+  }
+  return{pts:pts.map(p=>[p[0]/W,p[1]/Hh]),score:best};
+}
+function turnNumbers(dir){
+  const r=document.getElementById('ov').getBoundingClientRect(),w=r.width||vid.videoWidth,h=r.height||vid.videoHeight;
+  const H=homog(BP,auto.pts.map(p=>[p[0]*w,p[1]*h]));if(!H)return;
+  const a=dir*Math.PI/10,c=Math.cos(a),s=Math.sin(a);
+  auto.pts=BP.map(b=>{const p=ap(H,b[0]*c-b[1]*s,b[0]*s+b[1]*c);return[p[0]/w,p[1]/h]});drawOv();
+}
+
 function camStop(){
   autoMode('off');
   if(camStream){camStream.getTracks().forEach(t=>t.stop());camStream=null;vid.srcObject=null}
@@ -462,9 +537,9 @@ function renderCtl(){
   const el=document.getElementById('camctl');if(!el)return;
   if(!camStream){el.hidden=true;el.innerHTML='';return}
   el.hidden=false;
-  if(auto.mode==='cal')el.innerHTML=`<p><b>Line up the board.</b> Drag the four dots to the outside edge of the double ring at 20, 6, 3 and 11, until the yellow lines sit on the board's wires. Then make sure the board has no darts in it.</p>${auto.msg?`<p class="warn">${esc(auto.msg)}</p>`:''}<div class="row2"><button class="r" data-a="autostart">Board is empty, start</button><button data-a="autocancel">Cancel</button></div>`;
+  if(auto.mode==='cal')el.innerHTML=`<p>${auto.found?'<b>Found the board.</b> Check that the yellow lines sit on the wires and the yellow numbers match the numbers on your board. If the numbers are turned, use the arrows. Drag a dot to fine tune.':'<b>I could not find the board on my own.</b> Drag the four dots to the outside edge of the double ring at 20, 6, 3 and 11, until the yellow lines sit on the wires and the yellow numbers match your board.'} Then make sure the board has no darts in it.</p>${auto.msg?`<p class="warn">${esc(auto.msg)}</p>`:''}<div class="row3"><button data-a="numl" aria-label="Turn numbers left">◀ Numbers</button><button data-a="numr" aria-label="Turn numbers right">Numbers ▶</button><button data-a="autocal">Find again</button></div><div class="row2" style="margin-top:6px"><button class="r" data-a="autostart">Board is empty, start</button><button data-a="autocancel">Cancel</button></div>`;
   else if(auto.mode==='on')el.innerHTML=`<p><b>Auto scoring is on.</b> <span id="autostat" aria-live="polite"></span></p><div class="row3"><button data-a="autosync">Re-sync</button><button data-a="autocal">Realign</button><button data-a="autostop">Stop</button></div><p class="hint2">Keep the phone still. Pull the darts after each turn. If a dart is read wrong, tap Undo and enter it by hand.</p>`;
-  else el.innerHTML=`<p>The camera can score each dart as it lands. Put the phone on a stand where it sees the whole board, a little to one side works best.</p><div class="row2"><button class="r" data-a="autocal">Set up auto scoring</button>${auto.pts?'<button data-a="autoresume">Use last alignment</button>':''}</div>`;
+  else el.innerHTML=`<p>The camera can score each dart as it lands. Put the phone on a stand where it sees the whole board, then let it find the board.</p><div class="row2"><button class="r" data-a="autocal">Set up auto scoring</button>${auto.pts?'<button data-a="autoresume">Use last alignment</button>':''}</div>`;
 }
 function setStatus(t){const el=document.getElementById('autostat');if(el&&el.textContent!==t)el.textContent=t}
 function autoMode(m){
@@ -475,8 +550,11 @@ function autoMode(m){
 }
 function autoCal(){
   if(!vid.videoWidth)return;
-  if(!auto.pts){const s=0.3*Math.min(vid.videoWidth,vid.videoHeight),rx=s/vid.videoWidth,ry=s/vid.videoHeight;auto.pts=[[.5,.5-ry],[.5+rx,.5],[.5,.5+ry],[.5-rx,.5]]}
-  auto.msg='';autoMode('cal');
+  let f=null;try{f=findBoard()}catch(e){}
+  auto.found=!!(f&&f.score>=0.7);auto.msg='';
+  if(auto.found)auto.pts=f.pts;
+  else if(!auto.pts){const s=0.3*Math.min(vid.videoWidth,vid.videoHeight),rx=s/vid.videoWidth,ry=s/vid.videoHeight;auto.pts=[[.5,.5-ry],[.5+rx,.5],[.5,.5+ry],[.5-rx,.5]]}
+  autoMode('cal');
 }
 function autoStart(){
   if(!vid.videoWidth||!auto.pts)return;
@@ -618,6 +696,7 @@ function drawOv(){
   for(const R of[170,162,107,99,15.9,6.35]){x.beginPath();for(let k=0;k<=72;k++){const a=k*Math.PI/36,p=ap(H,R*Math.sin(a),-R*Math.cos(a));k?x.lineTo(p[0],p[1]):x.moveTo(p[0],p[1])}x.stroke()}
   for(let k=0;k<20;k++){const a=(9+18*k)*Math.PI/180,p=ap(H,15.9*Math.sin(a),-15.9*Math.cos(a)),q=ap(H,170*Math.sin(a),-170*Math.cos(a));x.beginPath();x.moveTo(p[0],p[1]);x.lineTo(q[0],q[1]);x.stroke()}
   x.font='700 14px Barlow, sans-serif';x.textAlign='center';x.textBaseline='middle';
+  if(cal){x.font='700 13px Barlow, sans-serif';x.lineWidth=3;x.strokeStyle='rgba(0,0,0,.8)';x.fillStyle='#ffd166';BOARD.forEach((n,k)=>{const a=k*Math.PI/10,p=ap(H,198*Math.sin(a),-198*Math.cos(a));x.strokeText(n,p[0],p[1]);x.fillText(n,p[0],p[1])});x.font='700 14px Barlow, sans-serif'}
   if(cal)ip.forEach((p,i)=>{
     x.beginPath();x.arc(p[0],p[1],11,0,7);x.fillStyle='rgba(200,16,46,.9)';x.fill();x.lineWidth=2;x.strokeStyle='#fff';x.stroke();
     x.fillStyle='#fff';x.fillText(['20','6','3','11'][i],p[0],p[1]+1)});
@@ -678,6 +757,8 @@ app.addEventListener('click',e=>{
     case 'camon':camOn();return;
     case 'camoff':camStop();renderCam();return;
     case 'autocal':autoCal();return;
+    case 'numl':turnNumbers(-1);return;
+    case 'numr':turnNumbers(1);return;
     case 'autoresume':autoStart();return;
     case 'autostart':autoStart();return;
     case 'autocancel':case 'autostop':autoMode('off');return;
