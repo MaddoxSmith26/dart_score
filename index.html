@@ -386,7 +386,7 @@ const vid=document.createElement('video');vid.muted=true;vid.autoplay=true;vid.p
 const CALKEY='darts-cal-v1';
 const BP=[[0,-170],[170,0],[0,170],[-170,0]]; /* outer double wire at 20, 6, 3, 11 (mm, y down) */
 const auto={mode:'off',pts:null,st:'idle',msg:'',Hi:null,P0:[0,0],roi:null,n:0,pw:0,ph:0,ref:null,empty:null,prev:null,stable:0,mark:null,key:'',applying:false,force:false,timer:null,minA:10,maxA:1e9};
-window.__auto=auto;
+window.__auto=auto;window.__find=(a,b,c)=>findBoard(a,b,c);
 try{const c=JSON.parse(localStorage.getItem(CALKEY));if(Array.isArray(c)&&c.length===4)auto.pts=c}catch(e){}
 const pc=document.createElement('canvas'),pctx=pc.getContext('2d',{willReadFrequently:true});
 
@@ -428,30 +428,64 @@ function scoreAt(bx,by){
   return{num,m:r>=162?2:r>=99&&r<107?3:1};
 }
 
-/* ---------- find the board on its own ---------- */
-const TPL=[];
-for(let k=0;k<20;k++)for(const o of[-6,-3,0,3,6]){
-  const a=(k*18+o)*Math.PI/180,sx=Math.sin(a),sy=-Math.cos(a),ev=k%2===0;
-  for(const r of[164,166,168,101,103,105])TPL.push([r*sx,r*sy,ev?1:2]);
-  for(const r of[40,70,125,145])TPL.push([r*sx,r*sy,ev?3:4]);
-  TPL.push([177*sx,177*sy,3]);
+/* ---------- find the board on its own ----------
+   Two ways to get a first guess: the black and white wedge pattern (holds up in dim or
+   tinted light) and the red and green rings (holds up at steep angles). Each guess is
+   then fitted to the picture, and the better fit wins. */
+const FT={L:[],D1:[],D2:[],D3:[]};
+for(let k=0;k<20;k++){
+  const odd=k%2===1;
+  for(const o of[-6,-2,2,6]){const a=(k*18+o)*Math.PI/180,sx=Math.sin(a),sy=-Math.cos(a);
+    for(const r of[26,38,50,62,74,86,94,113,123,133,143,154])(odd?FT.L:FT.D1).push([r*sx,r*sy])}
+  for(const o of[-5,0,5]){const a=(k*18+o)*Math.PI/180,sx=Math.sin(a),sy=-Math.cos(a);
+    if(odd)for(const r of[103,166])FT.D2.push([r*sx,r*sy]);
+    for(const r of[178,188])FT.D3.push([r*sx,r*sy])}
 }
-for(let k=0;k<8;k++){const a=k*Math.PI/4;TPL.push([11*Math.sin(a),-11*Math.cos(a),2]);TPL.push([3*Math.sin(a),-3*Math.cos(a),1])}
-function findBoard(){
-  const vw=vid.videoWidth,vh=vid.videoHeight;if(!vw)return null;
-  const sc=Math.min(1,640/Math.max(vw,vh)),W=Math.round(vw*sc),Hh=Math.round(vh*sc),N=W*Hh;
+function pixOf(src,sx,sy,sw,sh,W,Hh){
   const cv=document.createElement('canvas');cv.width=W;cv.height=Hh;
-  const cx=cv.getContext('2d',{willReadFrequently:true});cx.drawImage(vid,0,0,W,Hh);
-  const d=cx.getImageData(0,0,W,Hh).data,cls=new Uint8Array(N),lum=new Uint8Array(N),xs=[],ys=[];
+  const cx=cv.getContext('2d',{willReadFrequently:true});cx.imageSmoothingQuality='high';
+  cx.drawImage(src,sx,sy,sw,sh,0,0,W,Hh);return cx.getImageData(0,0,W,Hh).data;
+}
+function lumOf(src,sx,sy,sw,sh,W,Hh){
+  const d=pixOf(src,sx,sy,sw,sh,W,Hh),l=new Float32Array(W*Hh);
+  for(let i=0;i<W*Hh;i++)l[i]=(d[i*4]*3+d[i*4+1]*6+d[i*4+2])/10;
+  return l;
+}
+/* first guess A: search for a circle carrying the alternating wedge pattern */
+function guessWedges(src,vw,vh){
+  const s1=Math.min(1,480/Math.max(vw,vh)),W=Math.round(vw*s1),Hh=Math.round(vh*s1),ov=Math.max(1,Math.min(4,Math.floor(1/s1)));
+  const big=lumOf(src,0,0,vw,vh,W*ov,Hh*ov),lum=new Float32Array(W*Hh);
+  for(let y=0;y<Hh;y++)for(let x=0;x<W;x++){let s=0;for(let j=0;j<ov;j++)for(let i=0;i<ov;i++)s+=big[(y*ov+j)*W*ov+x*ov+i];lum[y*W+x]=s/(ov*ov)}
+  const tpl=(R,ph)=>{const o=[];for(let k=0;k<20;k++){const a=k*Math.PI/10+ph,sx=Math.sin(a),sy=-Math.cos(a),t=k%2===1?0:1;
+    o.push([Math.round(.5*R*sx),Math.round(.5*R*sy),t],[Math.round(.79*R*sx),Math.round(.79*R*sy),t],[Math.round(1.14*R*sx),Math.round(1.14*R*sy),2])}return o};
+  const ev=(t,cx,cy)=>{let l=0,d=0,s=0;for(const q of t){const v=lum[(cy+q[1])*W+cx+q[0]];q[2]===0?l+=v:q[2]===1?d+=v:s+=v}return l/20-(0.75*d/20+0.25*s/20)};
+  const cand=[];
+  for(let R=11;R<=Math.min(W,Hh)*0.5;R*=1.13)for(let p=0;p<4;p++){
+    const ph=p*Math.PI/20,t=tpl(R,ph),m=Math.ceil(1.14*R)+1;
+    for(let cy=m;cy<Hh-m;cy+=3)for(let cx=m;cx<W-m;cx+=3){const s=ev(t,cx,cy);
+      if(cand.length<12||s>cand[cand.length-1].s){cand.push({s,cx,cy,R,ph});cand.sort((a,b)=>b.s-a.s);if(cand.length>12)cand.pop()}}
+  }
+  if(!cand.length)return null;
+  let b=cand[0];
+  for(const c of cand.slice(0,6))for(let R=c.R*0.88;R<=c.R*1.13;R*=1.03)for(let p=-4;p<=4;p++){
+    const ph=c.ph+p*Math.PI/90,t=tpl(R,ph),m=Math.ceil(1.14*R)+1;
+    for(let cy=c.cy-3;cy<=c.cy+3;cy++)for(let cx=c.cx-3;cx<=c.cx+3;cx++){if(cx<m||cy<m||cx>=W-m||cy>=Hh-m)continue;const s=ev(t,cx,cy);if(s>b.s)b={s,cx,cy,R,ph}}
+  }
+  return{cx:(b.cx+.5)/s1,cy:(b.cy+.5)/s1,R:b.R/s1,ph:b.ph};
+}
+/* first guess B: the red and green rings as an ellipse */
+function guessRings(src,vw,vh){
+  const sc=Math.min(1,640/Math.max(vw,vh)),W=Math.round(vw*sc),Hh=Math.round(vh*sc),N=W*Hh;
+  const d=pixOf(src,0,0,vw,vh,W,Hh),cls=new Uint8Array(N),xs=[],ys=[];
   for(let i=0;i<N;i++){
-    const r=d[i*4],g=d[i*4+1],b=d[i*4+2];lum[i]=(r*3+g*6+b)/10;
+    const r=d[i*4],g=d[i*4+1],b=d[i*4+2];
     if(r>70&&r>1.5*g&&r>1.4*b)cls[i]=1;else if(g>50&&g>1.2*r&&g>1.05*b)cls[i]=2;
     if(cls[i]){xs.push(i%W);ys.push((i/W)|0)}
   }
-  const n=xs.length;if(n<150)return null;
+  const n=xs.length;if(n<150||n>N*0.3)return null;
   const keep=new Uint8Array(n).fill(1),un=new Float32Array(n);
   let mx=0,my=0,M=null,A0=null;
-  const pct=(q,all)=>{const v=[];for(let i=0;i<n;i++)if(all||keep[i])v.push(un[i]);v.sort((a,b)=>a-b);return v[Math.min(v.length-1,Math.floor(v.length*q))]||0};
+  const pct=q=>{const v=[];for(let i=0;i<n;i++)if(keep[i])v.push(un[i]);v.sort((a,b)=>a-b);return v[Math.min(v.length-1,Math.floor(v.length*q))]||0};
   for(let it=0;it<5;it++){
     let c=0,sx=0,sy=0;for(let i=0;i<n;i++)if(keep[i]){c++;sx+=xs[i];sy+=ys[i]}
     if(c<100)return null;mx=sx/c;my=sy/c;
@@ -462,9 +496,9 @@ function findBoard(){
     const mk=(p,q)=>[[p*vx*vx+q*vy*vy,(p-q)*vx*vy],[(p-q)*vx*vy,p*vy*vy+q*vx*vx]];
     M=mk(1/Math.sqrt(l1),1/Math.sqrt(l2));A0=mk(Math.sqrt(l1),Math.sqrt(l2));
     for(let i=0;i<n;i++){const dx=xs[i]-mx,dy=ys[i]-my;un[i]=Math.hypot(M[0][0]*dx+M[0][1]*dy,M[1][0]*dx+M[1][1]*dy)}
-    const lim=1.25*pct(0.9,false);for(let i=0;i<n;i++)keep[i]=un[i]<=lim?1:0;
+    const lim=1.25*pct(0.9);for(let i=0;i<n;i++)keep[i]=un[i]<=lim?1:0;
   }
-  const kout=pct(0.97,false);if(!(kout>0))return null;
+  const kout=pct(0.97);if(!(kout>0))return null;
   const g=169/kout,A=[[A0[0][0]/g,A0[0][1]/g],[A0[1][0]/g,A0[1][1]/g]];
   let zr=0,zi=0,nr=0,ng=0;
   for(let i=0;i<n;i++){
@@ -473,28 +507,54 @@ function findBoard(){
     zr+=s*Math.cos(10*th);zi+=s*Math.sin(10*th);
   }
   if(nr<40||ng<40)return null;
-  const th0=Math.atan2(zi,zr)/10;let bt=th0,bestY=1e9;
-  for(let k=0;k<10;k++){const t=th0+k*Math.PI/5,py=my+A[1][0]*170*Math.sin(t)-A[1][1]*170*Math.cos(t);if(py<bestY){bestY=py;bt=t}}
-  let pts=[0,1,2,3].map(q=>{const t=bt+q*Math.PI/2,bx=170*Math.sin(t),by=-170*Math.cos(t);return[mx+A[0][0]*bx+A[0][1]*by,my+A[1][0]*bx+A[1][1]*by]});
-  /* dark / light split inside the board */
-  const hist=new Uint32Array(256);let hc=0;
-  for(let y=0;y<Hh;y+=2)for(let x=0;x<W;x+=2){const i=y*W+x;if(cls[i])continue;const dx=x-mx,dy=y-my;if(Math.hypot(M[0][0]*dx+M[0][1]*dy,M[1][0]*dx+M[1][1]*dy)<kout){hist[lum[i]]++;hc++}}
-  const hq=q=>{let s=0;for(let v=0;v<256;v++){s+=hist[v];if(s>=hc*q)return v}return 255},T=(hq(0.25)+hq(0.75))/2;
-  const score=p=>{
-    const H=homog(BP,p);if(!H)return 0;let ok=0;
-    for(const t of TPL){const w=H[6]*t[0]+H[7]*t[1]+1;if(w<=1e-9)continue;
-      const x=Math.round((H[0]*t[0]+H[1]*t[1]+H[2])/w),y=Math.round((H[3]*t[0]+H[4]*t[1]+H[5])/w);
-      if(x<0||y<0||x>=W||y>=Hh)continue;const i=y*W+x,c=cls[i]||(lum[i]<T?3:4);if(c===t[2])ok++}
-    return ok/TPL.length;
-  };
-  let best=score(pts);
-  for(const step of[12,6,3,1.5,0.75,0.4])for(let sweep=0;sweep<8;sweep++){
+  const th0=Math.atan2(zi,zr)/10;
+  return[0,1,2,3].map(q=>{const t=th0+q*Math.PI/2,bx=170*Math.sin(t),by=-170*Math.cos(t);return[(mx+A[0][0]*bx+A[0][1]*by)/sc,(my+A[1][0]*bx+A[1][1]*by)/sc]});
+}
+/* fit a guess to the picture. Give either four points, or a circle to try tilts of. */
+function fitBoard(src,vw,vh,init,circ){
+  let cxv,cyv,Rv;
+  if(circ){cxv=circ.cx;cyv=circ.cy;Rv=circ.R}
+  else{cxv=(init[0][0]+init[1][0]+init[2][0]+init[3][0])/4;cyv=(init[0][1]+init[1][1]+init[2][1]+init[3][1])/4;Rv=Math.max(...init.map(p=>Math.hypot(p[0]-cxv,p[1]-cyv)))}
+  if(!(Rv>8))return null;
+  const x0=Math.max(0,Math.floor(cxv-1.6*Rv)),y0=Math.max(0,Math.floor(cyv-1.6*Rv)),x1=Math.min(vw,Math.ceil(cxv+1.6*Rv)),y1=Math.min(vh,Math.ceil(cyv+1.6*Rv));
+  if(x1-x0<20||y1-y0<20)return null;
+  const fs=Math.min(1,180/Rv),FW=Math.round((x1-x0)*fs),FH=Math.round((y1-y0)*fs),fl=lumOf(src,x0,y0,x1-x0,y1-y0,FW,FH);
+  const mean=(H,set)=>{let s=0,n=0;for(const t of set){const w=H[6]*t[0]+H[7]*t[1]+1;if(w<=1e-9)continue;
+    const x=Math.round((H[0]*t[0]+H[1]*t[1]+H[2])/w),y=Math.round((H[3]*t[0]+H[4]*t[1]+H[5])/w);n++;s+=x<0||y<0||x>=FW||y>=FH?128:fl[y*FW+x]}return n?s/n:0};
+  const parts=p=>{const H=homog(BP,p);if(!H)return null;return{L:mean(H,FT.L),D:0.6*mean(H,FT.D1)+0.2*mean(H,FT.D2)+0.2*mean(H,FT.D3)}};
+  const score=p=>{const q=parts(p);return q?q.L-q.D:-1e9};
+  const FR=Rv*fs;let pts,best;
+  if(circ){
+    const fc=[(cxv-x0)*fs,(cyv-y0)*fs];
+    const mk=(ph,rho,psi,sc)=>BP.map(q=>{const c=Math.cos(ph),s=Math.sin(ph),bx=(q[0]*c-q[1]*s)/170*FR*sc,by=(q[0]*s+q[1]*c)/170*FR*sc,
+      cp=Math.cos(psi),sp=Math.sin(psi),u=bx*cp+by*sp,v=(-bx*sp+by*cp)*rho;return[fc[0]+u*cp-v*sp,fc[1]+u*sp+v*cp]});
+    pts=mk(circ.ph,1,0,1);best=score(pts);
+    for(const rho of[1,.92,.84,.76,.68,.6])for(let a=0;a<6;a++)for(const sc of[.94,1,1.06,1.12])for(let p=-2;p<=2;p++){
+      if(rho===1&&a)continue;const q=mk(circ.ph+p*Math.PI/45,rho,a*Math.PI/6,sc),s=score(q);if(s>best){best=s;pts=q}}
+  }else{
+    /* the ring guess does not know light wedges from dark: try both */
+    const base=init.map(p=>[(p[0]-x0)*fs,(p[1]-y0)*fs]),H0=homog(BP,base);if(!H0)return null;
+    best=-1e9;for(const a of[0,Math.PI/10]){const c=Math.cos(a),s=Math.sin(a),q=BP.map(b=>ap(H0,b[0]*c-b[1]*s,b[0]*s+b[1]*c)),v=score(q);if(v>best){best=v;pts=q}}
+  }
+  for(const step of[.07,.035,.018,.009,.0045,.0022])for(let sweep=0;sweep<10;sweep++){
     let moved=false;
-    for(let i=0;i<4;i++)for(let j=0;j<2;j++)for(const sg of[1,-1]){
-      const q=pts.map(p=>[...p]);q[i][j]+=sg*step;const s=score(q);if(s>best+1e-9){best=s;pts=q;moved=true}}
+    for(let i=0;i<4;i++)for(let j=0;j<2;j++)for(const sg of[1,-1]){const q=pts.map(p=>[...p]);q[i][j]+=sg*step*FR;const s=score(q);if(s>best+1e-6){best=s;pts=q;moved=true}}
     if(!moved)break;
   }
-  return{pts:pts.map(p=>[p[0]/W,p[1]/Hh]),score:best};
+  const q=parts(pts);if(!q)return null;
+  return{pts:pts.map(p=>[p[0]/fs+x0,p[1]/fs+y0]),conf:(q.L-q.D)/(q.L+q.D+1)};
+}
+function findBoard(src,vw,vh){
+  if(!vw||!vh)return null;
+  let best=null;
+  try{const c=guessWedges(src,vw,vh),f=c&&fitBoard(src,vw,vh,null,c);if(f)best=f}catch(e){}
+  try{const r=guessRings(src,vw,vh),f=r&&fitBoard(src,vw,vh,r,null);if(f&&(!best||f.conf>best.conf+0.02))best=f}catch(e){}
+  if(!best)return null;
+  /* 20 is taken to be the dark wedge nearest the top of the picture */
+  let pts=best.pts;const H=homog(BP,pts);if(!H)return null;
+  let bk=0,by=1e9;for(let k=0;k<20;k+=2){const a=k*Math.PI/10,p=ap(H,130*Math.sin(a),-130*Math.cos(a));if(p[1]<by){by=p[1];bk=k}}
+  if(bk){const a=bk*Math.PI/10,c=Math.cos(a),s=Math.sin(a);pts=BP.map(q=>ap(H,q[0]*c-q[1]*s,q[0]*s+q[1]*c))}
+  return{pts:pts.map(p=>[p[0]/vw,p[1]/vh]),score:best.conf};
 }
 function turnNumbers(dir){
   const r=document.getElementById('ov').getBoundingClientRect(),w=r.width||vid.videoWidth,h=r.height||vid.videoHeight;
@@ -550,8 +610,8 @@ function autoMode(m){
 }
 function autoCal(){
   if(!vid.videoWidth)return;
-  let f=null;try{f=findBoard()}catch(e){}
-  auto.found=!!(f&&f.score>=0.7);auto.msg='';
+  let f=null;try{f=findBoard(vid,vid.videoWidth,vid.videoHeight)}catch(e){}
+  auto.found=!!(f&&f.score>=0.3);auto.msg='';
   if(auto.found)auto.pts=f.pts;
   else if(!auto.pts){const s=0.3*Math.min(vid.videoWidth,vid.videoHeight),rx=s/vid.videoWidth,ry=s/vid.videoHeight;auto.pts=[[.5,.5-ry],[.5+rx,.5],[.5,.5+ry],[.5-rx,.5]]}
   autoMode('cal');
@@ -594,6 +654,7 @@ function autoSync(){
   else if(auto.applying)auto.st='ready';
   else{auto.st='rebase';auto.stable=0}
 }
+const NB=[[-1,0],[1,0],[0,-1],[0,1],[-1,-1],[1,-1],[-1,1],[1,1]];
 function change(cur,ref){
   const W=auto.pw,Hh=auto.ph,N=W*Hh,roi=auto.roi,m=auto.mask,m2=auto.m2,lab=auto.lab,stk=auto.stack;
   let sc=0,sr=0;
@@ -603,6 +664,10 @@ function change(cur,ref){
     if(!roi[i])continue;const j=i*4;
     const r0=ref[j]*gn,r1=ref[j+1]*gn,r2=ref[j+2]*gn,c0=cur[j],c1=cur[j+1],c2=cur[j+2];
     if(Math.abs(c0-r0)+Math.abs(c1-r1)+Math.abs(c2-r2)<66)continue;
+    /* forgive a one pixel wobble of the camera: the same colour must not be right next door */
+    {const x=i%W;let near=false;
+      if(x>0&&x<W-1&&i>W&&i<N-W)for(const o of NB){const k=(i+o[0]+o[1]*W)*4;if(Math.abs(c0-ref[k]*gn)+Math.abs(c1-ref[k+1]*gn)+Math.abs(c2-ref[k+2]*gn)<50){near=true;break}}
+      if(near)continue}
     const q0=(c0+8)/(r0+8),q1=(c1+8)/(r1+8),q2=(c2+8)/(r2+8),qm=(q0+q1+q2)/3; /* skip plain shadows */
     if(qm>0.7&&qm<1&&Math.abs(q0-qm)<0.06&&Math.abs(q1-qm)<0.06&&Math.abs(q2-qm)<0.06)continue;
     m[i]=1;cnt++;
@@ -626,25 +691,48 @@ function change(cur,ref){
   }
   return{frac:cnt/auto.n,best,bl,comps};
 }
-/* A dart leans away from the point under the camera, so its tip is the end of the
-   changed shape nearest that point. Loose pieces on the same line are joined in. */
+/* Find the tip of the new dart. The changed shape is long and thin: the flight is the
+   fat end, the point is the thin end. Loose pieces on the same line are joined in. */
 function tipOf(c){
   const W=auto.pw,N=W*auto.ph,m2=auto.m2,lab=auto.lab,Hi=auto.Hi,P=auto.P0,main=c.comps[c.bl];
-  const mb=ap(Hi,main.x+.5,main.y+.5),dx=mb[0]-P[0],dy=mb[1]-P[1],dl=Math.hypot(dx,dy)||1,ux=dx/dl,uy=dy/dl;
-  const use=new Uint8Array(c.comps.length);use[c.bl]=1;
-  for(let k=1;k<c.comps.length;k++){
-    const q=c.comps[k];if(k===c.bl||q.size<Math.max(3,main.size*0.04))continue;
-    const b=ap(Hi,q.x+.5,q.y+.5),vx=b[0]-P[0],vy=b[1]-P[1],along=vx*ux+vy*uy,perp=Math.abs(vx*uy-vy*ux);
-    if(along<dl&&along>dl-200&&perp<10+0.16*(dl-along))use[k]=1;
+  const per=c.comps.map(()=>null),minS=Math.max(6,main.size*0.08);
+  for(let i=0;i<N;i++){if(!m2[i])continue;const l=lab[i],q=c.comps[l];if(!q||q.size<minS)continue;const x=i%W,y=(i-x)/W;(per[l]||(per[l]=[])).push(ap(Hi,x+.5,y+.5))}
+  const pca=pts=>{let mx=0,my=0;for(const p of pts){mx+=p[0];my+=p[1]}mx/=pts.length;my/=pts.length;
+    let a=0,b=0,e=0;for(const p of pts){const dx=p[0]-mx,dy=p[1]-my;a+=dx*dx;b+=dx*dy;e+=dy*dy}a/=pts.length;b/=pts.length;e/=pts.length;
+    const tr=(a+e)/2,ds=Math.sqrt(Math.max(0,tr*tr-(a*e-b*b))),l1=tr+ds,l2=Math.max(1e-6,tr-ds);
+    let vx=l1-e,vy=b;if(Math.abs(vx)+Math.abs(vy)<1e-9){vx=1;vy=0}const vl=Math.hypot(vx,vy);
+    return{mx,my,vx:vx/vl,vy:vy/vl,el:Math.sqrt(l1/l2)}};
+  let all=per[c.bl].slice();const pm=pca(all);let mlo=1e9,mhi=-1e9;
+  for(const p of all){const t=(p[0]-pm.mx)*pm.vx+(p[1]-pm.my)*pm.vy;if(t<mlo)mlo=t;if(t>mhi)mhi=t}
+  for(let k=1;k<per.length;k++){
+    if(k===c.bl||!per[k])continue;const q=pca(per[k]),dx=q.mx-pm.mx,dy=q.my-pm.my;
+    const al=dx*pm.vx+dy*pm.vy,perp=Math.abs(dx*pm.vy-dy*pm.vx),gap=al>mhi?al-mhi:al<mlo?mlo-al:0;
+    const dd=Math.hypot(dx,dy),px=P[0]-pm.mx,py=P[1]-pm.my,toward=(dx*px+dy*py)/((dd||1)*(Math.hypot(px,py)||1));
+    if(pm.el>=2?(gap<45&&perp<9):(dd<45||(dd<150&&toward>0.8)))all=all.concat(per[k]);
   }
-  const pts=[];
-  for(let i=0;i<N;i++){if(!m2[i]||!use[lab[i]])continue;const x=i%W,y=(i-x)/W,b=ap(Hi,x+.5,y+.5);pts.push([(b[0]-P[0])**2+(b[1]-P[1])**2,b[0],b[1]])}
-  pts.sort((a,b)=>a[0]-b[0]);
-  const k=Math.max(3,Math.round(pts.length*0.04));let sx=0,sy=0,n=0;
-  for(let i=0;i<k&&i<pts.length;i++){sx+=pts[i][1];sy+=pts[i][2];n++}
-  let ex=sx/n,ey=sy/n;const h=auto.h,z0=8; /* the thin point is hard to see, so step a little further in */
-  if(h>z0*5){ex=(ex*(h-z0)+P[0]*z0)/h;ey=(ey*(h-z0)+P[1]*z0)/h}
-  return[ex,ey];
+  const pa=pca(all);
+  if(pa.el<2){ /* seen nearly end on: the point is the part nearest the camera's foot */
+    const ds=all.map(p=>[(p[0]-P[0])**2+(p[1]-P[1])**2,p[0],p[1]]).sort((u,v)=>u[0]-v[0]);
+    const k=Math.max(3,Math.round(ds.length*0.04));let sx=0,sy=0,n=0;
+    for(let i=0;i<k&&i<ds.length;i++){sx+=ds[i][1];sy+=ds[i][2];n++}
+    let ex=sx/n,ey=sy/n;const h=auto.h,z0=8;
+    if(h>z0*5){ex=(ex*(h-z0)+P[0]*z0)/h;ey=(ey*(h-z0)+P[1]*z0)/h}
+    auto.dbg={n:all.length,el:+pa.el.toFixed(1),compact:true};
+    return[ex,ey];
+  }
+  const ts=all.map(p=>(p[0]-pa.mx)*pa.vx+(p[1]-pa.my)*pa.vy);
+  let lo=1e9,hi=-1e9;for(const t of ts){if(t<lo)lo=t;if(t>hi)hi=t}
+  const len=hi-lo||1;let nLo=0,nHi=0;
+  for(const t of ts){if(t<lo+len*0.3)nLo++;else if(t>hi-len*0.3)nHi++}
+  /* which end is the point: the thinner one; if they look alike, the one nearer the camera's foot */
+  let tipLo;
+  if(Math.min(nLo,nHi)>0.6*Math.max(nLo,nHi)){
+    const dLo=Math.hypot(pa.mx+pa.vx*lo-P[0],pa.my+pa.vy*lo-P[1]),dHi=Math.hypot(pa.mx+pa.vx*hi-P[0],pa.my+pa.vy*hi-P[1]);tipLo=dLo<dHi;
+  }else tipLo=nLo<nHi;
+  let sx=0,sy=0,n=0;const band=Math.max(len*0.05,2.5);
+  for(let i=0;i<all.length;i++){const t=ts[i];if(tipLo?t<=lo+band:t>=hi-band){sx+=all[i][0];sy+=all[i][1];n++}}
+  auto.dbg={n:all.length,el:+pa.el.toFixed(1),len:Math.round(len),nLo,nHi,tipLo};
+  return[sx/n,sy/n];
 }
 function tick(){
   const g=st.g;if(auto.mode!=='on'||!g||st.screen!=='play'||document.hidden||vid.readyState<2)return;
